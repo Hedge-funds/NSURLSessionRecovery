@@ -1,0 +1,5 @@
+.theos/
+packages/
+backups/
+*.deb
+*.bak

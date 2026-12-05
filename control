@@ -1,0 +1,9 @@
+Package: com.fa8fkwv.nsurlsession-recovery
+Name: NSURLSession Recovery
+Version: 0.0.1
+Architecture: iphoneos-arm
+Description: Watchdog and recovery observer for nsurlsessiond stalls on iOS 9.3.5
+Maintainer: FA8FKWV
+Author: FA8FKWV
+Section: Tweaks
+Depends: mobilesubstrate
