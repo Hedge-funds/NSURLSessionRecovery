@@ -1,0 +1,14 @@
+#!/bin/sh
+QDIR="/private/var/mobile/Library/Caches/nsr-cc-queue"
+mkdir -p "$QDIR"
+rm -f "$QDIR"/* 2>/dev/null || true
+chown mobile:mobile "$QDIR"
+chmod 0777 "$QDIR"
+PLIST="/Library/LaunchDaemons/com.fa8fkwv.nsurlsession-recovery.watchdog.plist"
+if [ -f "$PLIST" ]; then
+    chown root:wheel "$PLIST"
+    chmod 0644 "$PLIST"
+    launchctl unload "$PLIST" 2>/dev/null || true
+    launchctl load -w "$PLIST" 2>/dev/null || true
+fi
+exit 0

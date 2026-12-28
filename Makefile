@@ -9,3 +9,6 @@ NSURLSessionRecovery_CFLAGS = -fobjc-arc -Wall -Werror
 NSURLSessionRecovery_FRAMEWORKS = UIKit Foundation
 
 include $(THEOS_MAKE_PATH)/tweak.mk
+
+SUBPROJECTS += watchdog
+include $(THEOS_MAKE_PATH)/aggregate.mk

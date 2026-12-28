@@ -9,8 +9,14 @@
 
 static NSString *const kNSRLogPath = @"/var/tmp/nsurlsession-recovery.log";
 static const char *const kNSRDisableFlag = "/var/tmp/nsurlsession-recovery.disable";
+static const char *const kNSRCcQueueDir = "/private/var/mobile/Library/Caches/nsr-cc-queue";
+static const char *const kNSRCcTriggerPath = "/private/var/mobile/Library/Caches/nsr-cc-queue/poke";
 static const off_t kNSRMaxLogSize = 65536;
 static const double kNSRCooldownSec = 15.0;
+static const double kNSRCcPokeCooldownSec = 60.0;
+static const double kNSRBootGraceSec = 60.0;
+static const double kNSRMinStallSec = 12.0;
+static const double kNSRMaxStallSec = 45.0;
 
 typedef void (^NSRStateHandler)(NSDictionary *info);
 
@@ -19,9 +25,23 @@ typedef void (^NSRStateHandler)(NSDictionary *info);
 - (void)setHandler:(NSRStateHandler)handler;
 @end
 
+@interface SpringBoard : UIApplication
+- (void)batteryStatusDidChange:(id)info;
+@end
+
+@interface SBMainWorkspace : NSObject
++ (id)sharedInstanceIfExists;
+@end
+
 static id gMonitor = nil;
+static dispatch_queue_t gNSRQueue = nil;
 static NSMutableSet *gSeenForeground = nil;
+static NSMutableDictionary *gLaunchingApps = nil;
+static CFAbsoluteTime gObserverStartTime = 0;
 static CFAbsoluteTime gLastKillTime = 0;
+static CFAbsoluteTime gLastCcPokeTime = 0;
+static BOOL gNSRWorkspaceReady = NO;
+static int gNSRBatteryDeferCount = 0;
 
 static int nsr_find_nsurlsessiond(void) {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
@@ -83,12 +103,33 @@ static void nsr_kill_on_exit(NSString *bundleID) {
              bundleID, nsPid, rc, err]);
 }
 
+static void nsr_poke_cc_watchdog(NSString *bundleID, double elapsed) {
+    struct stat st;
+    if (stat(kNSRDisableFlag, &st) == 0) return;
+
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if ((now - gObserverStartTime) < kNSRBootGraceSec) return;
+    if (gLastCcPokeTime > 0 && (now - gLastCcPokeTime) < kNSRCcPokeCooldownSec) return;
+    gLastCcPokeTime = now;
+
+    mkdir(kNSRCcQueueDir, 0777);
+    FILE *f = fopen(kNSRCcTriggerPath, "w");
+    if (f) {
+        fprintf(f, "%ld %s\n", (long)time(NULL), bundleID.UTF8String);
+        fclose(f);
+        nsr_log([NSString stringWithFormat:@"CC_POKE app=%@ stall=%.1fs", bundleID, elapsed]);
+    }
+}
+
 static void nsr_start_observer(void) {
     if (gMonitor) return;
     Class cls = NSClassFromString(@"BKSApplicationStateMonitor");
     if (!cls) return;
 
+    gNSRQueue = dispatch_queue_create("com.fa8fkwv.nsr.state", DISPATCH_QUEUE_SERIAL);
     gSeenForeground = [[NSMutableSet alloc] init];
+    gLaunchingApps = [[NSMutableDictionary alloc] init];
+    gObserverStartTime = CFAbsoluteTimeGetCurrent();
     gMonitor = [[cls alloc] init];
 
     NSRStateHandler handler = ^(NSDictionary *info) {
@@ -98,20 +139,75 @@ static void nsr_start_observer(void) {
 
         NSNumber *stateNum = info[@"SBApplicationStateKey"];
         int state = stateNum ? stateNum.intValue : -1;
+        NSString *bidCopy = [bundleID copy];
 
-        if (state == 8) { // ForegroundRunning
-            [gSeenForeground addObject:bundleID];
-        } else if (state == 1) { // Terminated
-            if ([gSeenForeground containsObject:bundleID]) {
-                [gSeenForeground removeObject:bundleID];
-                nsr_kill_on_exit(bundleID);
+        dispatch_async(gNSRQueue, ^{
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (state == 8) { // ForegroundRunning
+                [gLaunchingApps removeObjectForKey:bidCopy];
+                [gSeenForeground addObject:bidCopy];
+            } else if (state == 2 || state == 4) { // Launching / BackgroundRunning
+                if ((now - gObserverStartTime) >= kNSRBootGraceSec &&
+                    ![gSeenForeground containsObject:bidCopy] &&
+                    !gLaunchingApps[bidCopy]) {
+                    gLaunchingApps[bidCopy] = @(now);
+                }
+            } else if (state == 1) { // Terminated
+                NSNumber *launchStart = gLaunchingApps[bidCopy];
+                [gLaunchingApps removeObjectForKey:bidCopy];
+                if ([gSeenForeground containsObject:bidCopy]) {
+                    [gSeenForeground removeObject:bidCopy];
+                    nsr_kill_on_exit(bidCopy);
+                } else if (launchStart) {
+                    double elapsed = now - launchStart.doubleValue;
+                    if (elapsed >= kNSRMinStallSec && elapsed <= kNSRMaxStallSec) {
+                        nsr_poke_cc_watchdog(bidCopy, elapsed);
+                    }
+                }
             }
-        }
+        });
     };
 
     [gMonitor setHandler:handler];
-    nsr_log([NSString stringWithFormat:@"FG_KILL_READY nsurl=%d", nsr_find_nsurlsessiond()]);
+    dispatch_async(gNSRQueue, ^{
+        nsr_log([NSString stringWithFormat:@"FG_KILL_READY nsurl=%d", nsr_find_nsurlsessiond()]);
+    });
 }
+
+%hook SBMainWorkspace
+- (instancetype)init {
+    id r = %orig;
+    if (r) gNSRWorkspaceReady = YES;
+    return r;
+}
+%end
+
+%hook SpringBoard
+- (void)applicationDidFinishLaunching:(id)app {
+    %orig;
+    gNSRWorkspaceReady = YES;
+}
+
+- (void)batteryStatusDidChange:(id)info {
+    if (!gNSRWorkspaceReady) {
+        Class wsCls = NSClassFromString(@"SBMainWorkspace");
+        if (wsCls && [wsCls respondsToSelector:@selector(sharedInstanceIfExists)] &&
+            [wsCls sharedInstanceIfExists] != nil) {
+            gNSRWorkspaceReady = YES;
+        }
+    }
+    if (!gNSRWorkspaceReady && gNSRBatteryDeferCount < 15) {
+        gNSRBatteryDeferCount++;
+        id infoCopy = [info conformsToProtocol:@protocol(NSCopying)] ? [info copy] : info;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self batteryStatusDidChange:infoCopy];
+        });
+        return;
+    }
+    %orig;
+}
+%end
 
 %ctor {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
