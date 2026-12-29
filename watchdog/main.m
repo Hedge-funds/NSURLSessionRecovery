@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #import <CoreTelephony/CTCarrier.h>
+#import <AdSupport/ASIdentifierManager.h>
 #include <sys/sysctl.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -15,6 +16,7 @@ static const char *const kNSRLogPath = "/var/tmp/nsurlsession-recovery.log";
 static const char *const kNSRDisableFlag = "/var/tmp/nsurlsession-recovery.disable";
 static const char *const kNSRCcTriggerPath = "/private/var/mobile/Library/Caches/nsr-cc-queue/poke";
 static const char *const kNSRLastKillPath = "/var/tmp/nsr-cc-lastkill";
+static const char *const kNSRLastCmKillPath = "/var/tmp/nsr-cm-lastkill";
 static const off_t kNSRMaxLogSize = 65536;
 static const int64_t kProbeTimeoutSec = 8;
 static const time_t kKillCooldownSec = 60;
@@ -41,7 +43,7 @@ static void nsr_wd_log(const char *msg) {
     }
 }
 
-static int nsr_find_commcenter(void) {
+static int nsr_find_proc(const char *prefix16, const char *altName) {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
     size_t size = 0;
     if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
@@ -56,9 +58,9 @@ static int nsr_find_commcenter(void) {
         for (size_t i = 0; i < count; i++) {
             pid_t pid = procs[i].kp_proc.p_pid;
             if (pid <= 1 || pid == selfPid) continue;
-            // MAXCOMLEN is 16, so "CommCenterClassic" is truncated to "CommCenterClassi".
-            if (strncmp(procs[i].kp_proc.p_comm, "CommCenterClassi", 16) == 0 ||
-                strncmp(procs[i].kp_proc.p_comm, "CommCenter", MAXCOMLEN) == 0) {
+            // MAXCOMLEN is 16: "CommCenterClassic" -> "CommCenterClassi", "containermanagerd" -> "containermanager".
+            if ((prefix16 && strncmp(procs[i].kp_proc.p_comm, prefix16, 16) == 0) ||
+                (altName && strncmp(procs[i].kp_proc.p_comm, altName, MAXCOMLEN) == 0)) {
                 foundPid = (int)pid;
                 break;
             }
@@ -66,6 +68,30 @@ static int nsr_find_commcenter(void) {
     }
     free(procs);
     return foundPid;
+}
+
+static int nsr_find_commcenter(void) {
+    return nsr_find_proc("CommCenterClassi", "CommCenter");
+}
+
+static int nsr_find_containermanager(void) {
+    return nsr_find_proc("containermanager", "containermanagerd");
+}
+
+static void nsr_kill_daemon(int pidNow, const char *lastKillPath, const char *tag) {
+    if (pidNow <= 1) return;
+    int rc = kill((pid_t)pidNow, SIGKILL);
+    int err = (rc == 0) ? 0 : errno;
+    if (rc == 0) {
+        FILE *kf = fopen(lastKillPath, "w");
+        if (kf) {
+            fprintf(kf, "%ld\n", (long)time(NULL));
+            fclose(kf);
+        }
+    }
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s pid=%d rc=%d errno=%d", tag, pidNow, rc, err);
+    nsr_wd_log(buf);
 }
 
 int main(int argc, char *argv[]) {
@@ -87,50 +113,68 @@ int main(int argc, char *argv[]) {
         _exit(0);
     }
 
-    if (stat(kNSRLastKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec) {
+    BOOL checkCC = (nsr_find_commcenter() > 1) &&
+                   !(stat(kNSRLastKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
+    BOOL checkCM = (nsr_find_containermanager() > 1) &&
+                   !(stat(kNSRLastCmKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
+
+    if (!checkCC && !checkCM) {
         _exit(0);
     }
 
-    int ccPid = nsr_find_commcenter();
-    if (ccPid <= 1) {
-        _exit(0);
+    dispatch_semaphore_t semCC = nil;
+    if (checkCC) {
+        semCC = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            @autoreleasepool {
+                @try {
+                    CTTelephonyNetworkInfo *info = [[CTTelephonyNetworkInfo alloc] init];
+                    (void)[info subscriberCellularProvider];
+                    (void)[info currentRadioAccessTechnology];
+                } @catch (__unused NSException *e) {}
+            }
+            dispatch_semaphore_signal(semCC);
+        });
     }
 
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
-        @autoreleasepool {
-            CTTelephonyNetworkInfo *info = [[CTTelephonyNetworkInfo alloc] init];
-            (void)[info subscriberCellularProvider];
-            (void)[info currentRadioAccessTechnology];
-        }
-        dispatch_semaphore_signal(sem);
-    });
+    dispatch_semaphore_t semCM = nil;
+    if (checkCM) {
+        semCM = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            @autoreleasepool {
+                @try {
+                    (void)[[ASIdentifierManager sharedManager] isAdvertisingTrackingEnabled];
+                } @catch (__unused NSException *e) {}
+            }
+            dispatch_semaphore_signal(semCM);
+        });
+    }
 
+    // Shared deadline: both probes run in parallel within the same 8s budget.
     dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, kProbeTimeoutSec * NSEC_PER_SEC);
-    if (dispatch_semaphore_wait(sem, deadline) == 0) {
-        // CommCenterClassic responded normally; do nothing and exit immediately.
+    BOOL ccTimedOut = NO;
+    BOOL cmTimedOut = NO;
+    if (checkCC) {
+        ccTimedOut = (dispatch_semaphore_wait(semCC, deadline) != 0);
+    }
+    if (checkCM) {
+        cmTimedOut = (dispatch_semaphore_wait(semCM, deadline) != 0);
+    }
+
+    if (!ccTimedOut && !cmTimedOut) {
         _exit(0);
     }
 
-    // Re-check disable flag and PID before killing.
+    // Re-check disable flag and PIDs before killing.
     if (stat(kNSRDisableFlag, &st) == 0) {
         _exit(0);
     }
 
-    int pidNow = nsr_find_commcenter();
-    if (pidNow > 1) {
-        int rc = kill((pid_t)pidNow, SIGKILL);
-        int err = (rc == 0) ? 0 : errno;
-        if (rc == 0) {
-            FILE *kf = fopen(kNSRLastKillPath, "w");
-            if (kf) {
-                fprintf(kf, "%ld\n", (long)time(NULL));
-                fclose(kf);
-            }
-        }
-        char buf[128];
-        snprintf(buf, sizeof(buf), "CC_WATCHDOG_KILL pid=%d rc=%d errno=%d", pidNow, rc, err);
-        nsr_wd_log(buf);
+    if (ccTimedOut) {
+        nsr_kill_daemon(nsr_find_commcenter(), kNSRLastKillPath, "CC_WATCHDOG_KILL");
+    }
+    if (cmTimedOut) {
+        nsr_kill_daemon(nsr_find_containermanager(), kNSRLastCmKillPath, "CM_WATCHDOG_KILL");
     }
 
     _exit(0);

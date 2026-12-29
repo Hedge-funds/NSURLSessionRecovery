@@ -1,10 +1,20 @@
 # NSURLSessionRecovery
 
-**0.0.5 · iOS 9.3.5 · ARMv7 · MobileSubstrate**
+**0.0.6 · iOS 9.3.5 · ARMv7 · MobileSubstrate**
 
 Helps recover from app launch hangs, stalled network sessions and a SpringBoard crash after respring on jailbroken devices.
 
-[Download .deb](https://github.com/Hedge-funds/NSURLSessionRecovery/releases/tag/v0.0.5) · [Add the Cydia source / Добавить источник Cydia](https://hedge-funds.github.io/repo/)
+[Download .deb](https://github.com/Hedge-funds/NSURLSessionRecovery/releases/tag/v0.0.6) · [Add the Cydia source / Добавить источник Cydia](https://hedge-funds.github.io/repo/)
+
+## What's new in 0.0.6
+
+- **Added `containermanagerd` hang detection and recovery.** On iOS 9.3.5, apps such as YouTube, Instagram and Telegram can hang for about 20 seconds on launch (`0x8badf00d`) in `AdSupport`, `ManagedConfiguration` or `libsystem_containermanager.dylib` when `containermanagerd` stops responding. `nsr-cc-watchdog` now checks `CommCenterClassic` and `containermanagerd` in parallel within a shared 8-second timeout. It requests a restart only for the daemon whose check times out. Each daemon has its own 60-second restart cooldown.
+- **Shortened the interval between checks.** The poke cooldown drops from 60 to 25 seconds and `ThrottleInterval` from 60 to 20 seconds. An ordinary app exit is now less likely to delay recovery from a subsequent launch hang.
+
+## Что нового в 0.0.6
+
+- **Добавлена проверка и восстановление `containermanagerd`.** На iOS 9.3.5 сторонние приложения (например, YouTube, Instagram и Telegram) могут зависать примерно на 20 секунд при запуске (`0x8badf00d`) в `AdSupport`, `ManagedConfiguration` или `libsystem_containermanager.dylib`, когда перестаёт отвечать системный демон `containermanagerd`. Теперь `nsr-cc-watchdog` параллельно проверяет `CommCenterClassic` и `containermanagerd`. На обе проверки отводится 8 секунд. Перезапуск запрашивается только для демона, проверка которого не завершилась вовремя. У каждого демона своя пауза в 60 секунд между перезапусками.
+- **Сокращена пауза между проверками.** Пауза между запросами снижена с 60 до 25 секунд, а `ThrottleInterval` — с 60 до 20 секунд. Теперь обычное закрытие приложения реже мешает восстановлению, если вскоре после этого другое приложение зависает при запуске.
 
 ## What's new in 0.0.5
 
@@ -28,7 +38,7 @@ On legacy iOS 9.3.5 devices, the system daemon `/usr/libexec/nsurlsessiond` can 
 **NSURLSessionRecovery** hooks `SpringBoard` (`BKSApplicationStateMonitor`) and:
 - Tracks third-party apps (ignoring `com.apple.*`) that were opened in the foreground.
 - Sends `SIGKILL` to `nsurlsessiond` when such an app closes or crashes (with a 15-second cooldown), letting `launchd` spawn a fresh instance with a new PID on demand.
-- Limits requests for CoreTelephony checks to one per minute.
+- Requests parallel CoreTelephony and AdSupport checks at most once every 25 seconds.
 
 ### Controls & Logs
 - **Log file:** `/var/tmp/nsurlsession-recovery.log` (auto-truncated at 64 KB)
@@ -45,7 +55,7 @@ On legacy iOS 9.3.5 devices, the system daemon `/usr/libexec/nsurlsessiond` can 
 **NSURLSessionRecovery** работает внутри `SpringBoard` (`BKSApplicationStateMonitor`) и:
 - Отслеживает сторонние приложения (кроме системных `com.apple.*`), для которых система сообщила о выходе на передний план.
 - При закрытии или краше такого приложения завершает текущий процесс `nsurlsessiond` (с паузой 15 секунд), чтобы `launchd` поднял свежий экземпляр с новым PID.
-- Запрашивает проверку CoreTelephony не чаще раза в минуту.
+- Запрашивает параллельные проверки CoreTelephony и AdSupport не чаще раза в 25 секунд.
 
 ### Управление и логи
 - **Лог:** `/var/tmp/nsurlsession-recovery.log` (автоматически очищается при превышении 64 КБ)

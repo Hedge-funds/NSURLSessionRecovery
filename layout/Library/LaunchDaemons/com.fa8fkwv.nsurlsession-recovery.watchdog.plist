@@ -15,7 +15,7 @@
 <string>/private/var/mobile/Library/Caches/nsr-cc-queue</string>
 </array>
 <key>ThrottleInterval</key>
-<integer>60</integer>
+<integer>20</integer>
 <key>ProcessType</key>
 <string>Background</string>
 <key>LowPriorityIO</key>
