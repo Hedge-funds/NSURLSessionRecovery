@@ -14,7 +14,7 @@ static const char *const kNSRCcTriggerPath = "/private/var/mobile/Library/Caches
 static const off_t kNSRMaxLogSize = 65536;
 static const double kNSRCooldownSec = 15.0;
 static const double kNSRCcPokeCooldownSec = 60.0;
-static const double kNSRBootGraceSec = 60.0;
+static const double kNSRBootGraceSec = 15.0;
 static const double kNSRMinStallSec = 12.0;
 static const double kNSRMaxStallSec = 45.0;
 
@@ -143,8 +143,11 @@ static void nsr_start_observer(void) {
 
         dispatch_async(gNSRQueue, ^{
             CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-            if (state == 8) { // ForegroundRunning
-                [gLaunchingApps removeObjectForKey:bidCopy];
+            if (state == 8) { // ForegroundRunning (also fires during splash/scene-create on iOS 9)
+                if (!gLaunchingApps[bidCopy] && ![gSeenForeground containsObject:bidCopy] &&
+                    (now - gObserverStartTime) >= kNSRBootGraceSec) {
+                    gLaunchingApps[bidCopy] = @(now);
+                }
                 [gSeenForeground addObject:bidCopy];
             } else if (state == 2 || state == 4) { // Launching / BackgroundRunning
                 if ((now - gObserverStartTime) >= kNSRBootGraceSec &&
@@ -158,7 +161,8 @@ static void nsr_start_observer(void) {
                 if ([gSeenForeground containsObject:bidCopy]) {
                     [gSeenForeground removeObject:bidCopy];
                     nsr_kill_on_exit(bidCopy);
-                } else if (launchStart) {
+                }
+                if (launchStart) {
                     double elapsed = now - launchStart.doubleValue;
                     if (elapsed >= kNSRMinStallSec && elapsed <= kNSRMaxStallSec) {
                         nsr_poke_cc_watchdog(bidCopy, elapsed);

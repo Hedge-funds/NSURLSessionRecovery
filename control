@@ -1,6 +1,6 @@
 Package: com.fa8fkwv.nsurlsession-recovery
 Name: NSURLSession Recovery
-Version: 0.0.4
+Version: 0.0.5
 Architecture: iphoneos-arm
 Description: Fixes iOS 9.3.5 app launch hangs, network stalls & respring Safe Mode
  Automatic stability fix for iOS 9.3.5 devices. Prevents apps from hanging
