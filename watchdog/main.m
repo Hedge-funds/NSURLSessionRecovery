@@ -113,9 +113,11 @@ int main(int argc, char *argv[]) {
         _exit(0);
     }
 
-    BOOL checkCC = (nsr_find_commcenter() > 1) &&
+    const int ccPid = nsr_find_commcenter();
+    const int cmPid = nsr_find_containermanager();
+    BOOL checkCC = (ccPid > 1) &&
                    !(stat(kNSRLastKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
-    BOOL checkCM = (nsr_find_containermanager() > 1) &&
+    BOOL checkCM = (cmPid > 1) &&
                    !(stat(kNSRLastCmKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
 
     if (!checkCC && !checkCM) {
@@ -170,11 +172,11 @@ int main(int argc, char *argv[]) {
         _exit(0);
     }
 
-    if (ccTimedOut) {
-        nsr_kill_daemon(nsr_find_commcenter(), kNSRLastKillPath, "CC_WATCHDOG_KILL");
+    if (ccTimedOut && nsr_find_commcenter() == ccPid) {
+        nsr_kill_daemon(ccPid, kNSRLastKillPath, "CC_WATCHDOG_KILL");
     }
-    if (cmTimedOut) {
-        nsr_kill_daemon(nsr_find_containermanager(), kNSRLastCmKillPath, "CM_WATCHDOG_KILL");
+    if (cmTimedOut && nsr_find_containermanager() == cmPid) {
+        nsr_kill_daemon(cmPid, kNSRLastCmKillPath, "CM_WATCHDOG_KILL");
     }
 
     _exit(0);

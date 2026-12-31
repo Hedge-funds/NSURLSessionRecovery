@@ -41,6 +41,8 @@ static CFAbsoluteTime gObserverStartTime = 0;
 static CFAbsoluteTime gLastKillTime = 0;
 static CFAbsoluteTime gLastCcPokeTime = 0;
 static BOOL gNSRWorkspaceReady = NO;
+// Workspace initialization can precede the return from applicationDidFinishLaunching:.
+static _Atomic(int) gNSRLaunchFinished = 0;
 static int gNSRBatteryDeferCount = 0;
 
 static int nsr_find_nsurlsessiond(void) {
@@ -190,6 +192,7 @@ static void nsr_start_observer(void) {
 - (void)applicationDidFinishLaunching:(id)app {
     %orig;
     gNSRWorkspaceReady = YES;
+    gNSRLaunchFinished = 1;
 }
 
 - (void)batteryStatusDidChange:(id)info {
@@ -213,9 +216,29 @@ static void nsr_start_observer(void) {
 }
 %end
 
+static void nsr_poke_boot_stall(void) {
+    struct stat st;
+    if (stat(kNSRDisableFlag, &st) == 0) return;
+    mkdir(kNSRCcQueueDir, 0777);
+    FILE *f = fopen(kNSRCcTriggerPath, "w");
+    if (f) {
+        fprintf(f, "%ld SpringBoard-boot-stall\n", (long)time(NULL));
+        fclose(f);
+        nsr_log(@"CC_POKE app=SpringBoard-boot-stall");
+    }
+}
+
 %ctor {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         nsr_start_observer();
+    });
+    // Background boot-stall guard: if SpringBoard main thread is blocked in CommCenter during respring,
+    // main_queue never runs, so wake nsr-cc-watchdog from a background queue after 10s.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        if (!gNSRLaunchFinished) {
+            nsr_poke_boot_stall();
+        }
     });
 }

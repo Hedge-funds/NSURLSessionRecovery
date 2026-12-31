@@ -1,10 +1,22 @@
 # NSURLSessionRecovery
 
-**0.0.6 · iOS 9.3.5 · ARMv7 · MobileSubstrate**
+**0.0.7 · iOS 9.3.5 · ARMv7 · MobileSubstrate**
 
 Helps recover from app launch hangs, stalled network sessions and a SpringBoard crash after respring on jailbroken devices.
 
-[Download .deb](https://github.com/Hedge-funds/NSURLSessionRecovery/releases/tag/v0.0.6) · [Add the Cydia source / Добавить источник Cydia](https://hedge-funds.github.io/repo/)
+[Download .deb](https://github.com/Hedge-funds/NSURLSessionRecovery/releases/tag/v0.0.7) · [Add the Cydia source / Добавить источник Cydia](https://hedge-funds.github.io/repo/)
+
+## What's new in 0.0.7
+
+**Respring recovery for stalls at the Apple logo.** If SpringBoard has not returned from `applicationDidFinishLaunching:` 10 seconds after the tweak loads, a timer on a background queue wakes `nsr-cc-watchdog` even when the main thread is blocked.
+
+The watchdog probes `CommCenter` / `CommCenterClassic` and `containermanagerd` in parallel. It terminates a process only if its check times out after 8 seconds and its PID has not changed. If both respond in time, the watchdog leaves them alone, avoiding unnecessary cellular drops. This can let SpringBoard finish launching without SSH or a reboot.
+
+## Что нового в 0.0.7
+
+**Защита от зависания на логотипе Apple при респринге.** Если через 10 секунд после загрузки твика SpringBoard ещё не завершил `applicationDidFinishLaunching:`, фоновый таймер в отдельной очереди будит `nsr-cc-watchdog`, даже когда главный поток заблокирован.
+
+Watchdog параллельно проверяет `CommCenter` / `CommCenterClassic` и `containermanagerd`. Он завершает процесс, только если его проверка не уложилась в 8 секунд и PID не изменился. Если обе службы отвечают вовремя, watchdog не трогает их и не прерывает связь. Это может помочь SpringBoard завершить запуск без SSH и перезагрузки.
 
 ## What's new in 0.0.6
 
