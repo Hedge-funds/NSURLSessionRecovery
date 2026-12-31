@@ -6,17 +6,24 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdio.h>
 
+@interface NSObject (NSRPkdExtensionProbe)
++ (NSArray *)extensionsWithMatchingAttributes:(NSDictionary *)attributes error:(NSError **)error;
+@end
+
 static const char *const kNSRLogPath = "/var/tmp/nsurlsession-recovery.log";
 static const char *const kNSRDisableFlag = "/var/tmp/nsurlsession-recovery.disable";
+static const char *const kNSRPkdTriggerPath = "/private/var/mobile/Library/Caches/nsr-cc-queue/pkd";
 static const char *const kNSRCcTriggerPath = "/private/var/mobile/Library/Caches/nsr-cc-queue/poke";
 static const char *const kNSRLastKillPath = "/var/tmp/nsr-cc-lastkill";
 static const char *const kNSRLastCmKillPath = "/var/tmp/nsr-cm-lastkill";
+static const char *const kNSRLastPkdKillPath = "/var/tmp/nsr-pkd-lastkill";
 static const off_t kNSRMaxLogSize = 65536;
 static const int64_t kProbeTimeoutSec = 8;
 static const time_t kKillCooldownSec = 60;
@@ -58,7 +65,6 @@ static int nsr_find_proc(const char *prefix16, const char *altName) {
         for (size_t i = 0; i < count; i++) {
             pid_t pid = procs[i].kp_proc.p_pid;
             if (pid <= 1 || pid == selfPid) continue;
-            // MAXCOMLEN is 16: "CommCenterClassic" -> "CommCenterClassi", "containermanagerd" -> "containermanager".
             if ((prefix16 && strncmp(procs[i].kp_proc.p_comm, prefix16, 16) == 0) ||
                 (altName && strncmp(procs[i].kp_proc.p_comm, altName, MAXCOMLEN) == 0)) {
                 foundPid = (int)pid;
@@ -76,6 +82,10 @@ static int nsr_find_commcenter(void) {
 
 static int nsr_find_containermanager(void) {
     return nsr_find_proc("containermanager", "containermanagerd");
+}
+
+static int nsr_find_pkd(void) {
+    return nsr_find_proc("pkd", NULL);
 }
 
 static void nsr_kill_daemon(int pidNow, const char *lastKillPath, const char *tag) {
@@ -102,25 +112,34 @@ int main(int argc, char *argv[]) {
     time_t now = time(NULL);
     int hasTrigger = (stat(kNSRCcTriggerPath, &st) == 0);
     time_t trigMtime = hasTrigger ? st.st_mtime : 0;
-    // Drain queue file immediately so launchd QueueDirectories never loops.
     unlink(kNSRCcTriggerPath);
 
-    if (stat(kNSRDisableFlag, &st) == 0) {
-        _exit(0);
+    const BOOL general = hasTrigger && now - trigMtime <= kTriggerFreshSec;
+    int pkdPid = -1;
+    int fd = open(kNSRPkdTriggerPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd >= 0) {
+        int requestedPid;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
+            st.st_size == sizeof(requestedPid) && now - st.st_mtime <= kTriggerFreshSec &&
+            read(fd, &requestedPid, sizeof(requestedPid)) == sizeof(requestedPid)) {
+            pkdPid = requestedPid;
+        }
+        close(fd);
+        unlink(kNSRPkdTriggerPath);
+    } else if (errno != ENOENT) {
+        unlink(kNSRPkdTriggerPath);
     }
-
-    if (!hasTrigger || (now - trigMtime) > kTriggerFreshSec) {
-        _exit(0);
-    }
-
-    const int ccPid = nsr_find_commcenter();
-    const int cmPid = nsr_find_containermanager();
+    if (stat(kNSRDisableFlag, &st) == 0) _exit(0);
+    const int ccPid = general ? nsr_find_commcenter() : -1;
+    const int cmPid = general ? nsr_find_containermanager() : -1;
     BOOL checkCC = (ccPid > 1) &&
                    !(stat(kNSRLastKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
     BOOL checkCM = (cmPid > 1) &&
                    !(stat(kNSRLastCmKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
+    BOOL checkPkd = (pkdPid > 1 && nsr_find_pkd() == pkdPid) &&
+                    !(stat(kNSRLastPkdKillPath, &st) == 0 && (now - st.st_mtime) < kKillCooldownSec);
 
-    if (!checkCC && !checkCM) {
+    if (!checkCC && !checkCM && !checkPkd) {
         _exit(0);
     }
 
@@ -152,22 +171,41 @@ int main(int argc, char *argv[]) {
         });
     }
 
-    // Shared deadline: both probes run in parallel within the same 8s budget.
+    dispatch_semaphore_t semPkd = nil;
+    if (checkPkd) {
+        semPkd = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            @autoreleasepool {
+                @try {
+                    Class extCls = NSClassFromString(@"NSExtension");
+                    if (extCls && [extCls respondsToSelector:@selector(extensionsWithMatchingAttributes:error:)]) {
+                        NSError *err = nil;
+                        (void)[extCls extensionsWithMatchingAttributes:@{ @"NSExtensionPointName" : @"com.apple.keyboard-service" } error:&err];
+                    }
+                } @catch (__unused NSException *e) {}
+            }
+            dispatch_semaphore_signal(semPkd);
+        });
+    }
+
     dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, kProbeTimeoutSec * NSEC_PER_SEC);
     BOOL ccTimedOut = NO;
     BOOL cmTimedOut = NO;
+    BOOL pkdTimedOut = NO;
     if (checkCC) {
         ccTimedOut = (dispatch_semaphore_wait(semCC, deadline) != 0);
     }
     if (checkCM) {
         cmTimedOut = (dispatch_semaphore_wait(semCM, deadline) != 0);
     }
+    if (checkPkd) {
+        pkdTimedOut = (dispatch_semaphore_wait(semPkd, deadline) != 0);
+    }
 
-    if (!ccTimedOut && !cmTimedOut) {
+    if (!ccTimedOut && !cmTimedOut && !pkdTimedOut) {
         _exit(0);
     }
 
-    // Re-check disable flag and PIDs before killing.
     if (stat(kNSRDisableFlag, &st) == 0) {
         _exit(0);
     }
@@ -177,6 +215,9 @@ int main(int argc, char *argv[]) {
     }
     if (cmTimedOut && nsr_find_containermanager() == cmPid) {
         nsr_kill_daemon(cmPid, kNSRLastCmKillPath, "CM_WATCHDOG_KILL");
+    }
+    if (pkdTimedOut && nsr_find_pkd() == pkdPid) {
+        nsr_kill_daemon(pkdPid, kNSRLastPkdKillPath, "PKD_WATCHDOG_KILL");
     }
 
     _exit(0);

@@ -1,10 +1,26 @@
 # NSURLSessionRecovery
 
-**0.0.7 · iOS 9.3.5 · ARMv7 · MobileSubstrate**
+**0.0.8 · iOS 9.3.5 · ARMv7 · MobileSubstrate**
 
 Helps recover from app launch hangs, stalled network sessions and a SpringBoard crash after respring on jailbroken devices.
 
-[Download .deb](https://github.com/Hedge-funds/NSURLSessionRecovery/releases/tag/v0.0.7) · [Add the Cydia source / Добавить источник Cydia](https://hedge-funds.github.io/repo/)
+[Download .deb](https://github.com/Hedge-funds/NSURLSessionRecovery/releases/tag/v0.0.8) · [Add the Cydia source / Добавить источник Cydia](https://hedge-funds.github.io/repo/)
+
+## What's new in 0.0.8
+
+**Automatic keyboard recovery (pkd / PlugInKit).** On iOS 9.3.5, an unresponsive `pkd` can freeze the keyboard across apps and Spotlight. The tweak can restore it without a respring.
+
+**No periodic polling.** When an app that ran in the foreground exits, SpringBoard checks keyboard extensions through `NSExtension`. This runs at most once every 60 seconds and only if `pkd` is already running.
+
+**Two-stage verification.** If the first request times out after 4 seconds, SpringBoard passes the PID to `nsr-cc-watchdog`. The helper repeats the check and terminates the process only after a second 8-second timeout if the PID still matches. The two checks allow 12 seconds in total, with at least 60 seconds between restarts.
+
+## Что нового в 0.0.8
+
+**Автовосстановление клавиатуры (pkd / PlugInKit).** На iOS 9.3.5 зависание `pkd` может заблокировать клавиатуру во всех приложениях и Spotlight. Твик помогает восстановить её без респринга.
+
+**Без постоянного опроса.** При завершении приложения, которое открывалось на переднем плане, SpringBoard проверяет клавиатурные расширения через `NSExtension`. Проверка выполняется не чаще раза в 60 секунд и только если `pkd` уже запущен.
+
+**Двойная проверка.** Если запрос завис на 4 секунды, SpringBoard передаёт PID в `nsr-cc-watchdog`. Помощник повторяет проверку и завершает процесс только после второго тайм-аута в 8 секунд, если PID остался прежним. На обе проверки отводится 12 секунд. Пауза между перезапусками — минимум 60 секунд.
 
 ## What's new in 0.0.7
 
